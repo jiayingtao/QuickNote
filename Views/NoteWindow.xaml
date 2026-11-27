@@ -140,7 +140,7 @@
                                                     </Style>
                                                 </TextBox.Style>
                                             </TextBox>
-                                            <TextBlock Text="Enter换行，Ctrl+Enter继续新增"
+                                            <TextBlock Text="Enter换行，Ctrl+Enter新增待办"
                                                        FontSize="13" Foreground="#B0A890"
                                                        IsHitTestVisible="False"
                                                        Margin="6,3,0,0" VerticalAlignment="Top">

@@ -10,10 +10,12 @@ public class Note : INotifyPropertyChanged
     public Guid Id { get; set; } = Guid.NewGuid();
     private string _name = "新便签";
     private string _colorTheme = "Yellow";
+    public const double DefaultWindowWidth = 360;
+    public const double DefaultWindowHeight = 500;
     public double WindowLeft { get; set; } = 100;
     public double WindowTop { get; set; } = 100;
-    public double WindowWidth { get; set; } = 360;
-    public double WindowHeight { get; set; } = 500;
+    public double WindowWidth { get; set; } = DefaultWindowWidth;
+    public double WindowHeight { get; set; } = DefaultWindowHeight;
 
     public string ColorTheme
     {

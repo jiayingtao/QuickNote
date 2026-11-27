@@ -1,53 +1,82 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
+using QuickNote.Models;
 
 namespace QuickNote.Services;
 
 /// <summary>
-/// 多显示器屏幕检测：判断窗口是否仍落在某个显示器的可见区域内。
-/// Windows 更新、分辨率/DPI 缩放变化或显示器增减后，持久化的窗口坐标
-/// 可能落到所有屏幕之外，导致窗口"隐形"（不在任务栏时尤其无从察觉）。
+/// 多显示器屏幕检测与窗口几何校正。
+/// 锁屏、远程桌面、Windows 更新、分辨率/DPI 缩放变化或显示器增减后，
+/// 持久化的窗口坐标可能落到所有屏幕之外，尺寸也可能膨胀到离谱大小
+/// （DPI 突变时 WPF 重算 DIP 尺寸并被误持久化）。启动/显示窗口时统一校正。
 /// </summary>
 public static class ScreenService
 {
-    /// <summary>窗口与任一显示器的交叠面积低于窗口面积此比例时，视为在屏幕外。</summary>
-    private const double VisibleRatioThreshold = 0.25;
+    /// <summary>校正后窗口四周保留的边距（物理像素）。</summary>
+    private const double ScreenMargin = 10;
 
     /// <summary>
-    /// 窗口是否仍可见地落在某个显示器上：逐个枚举所有显示器（而非仅主屏
-    /// 或多屏外包围盒），与任意一个显示器的交叠面积达到阈值即视为在屏上。
+    /// 锁屏/远程桌面切换、显示设置变化时，WPF 会因 DPI 重算触发虚假的
+    /// LocationChanged/SizeChanged，把异常几何写进持久化。事件发生后短暂冻结
+    /// 几何同步，避免脏数据落盘。
     /// </summary>
-    public static bool IsOnAnyScreen(Window window)
-    {
-        var rect = GetWindowRect(window);
-        if (rect.Width <= 0 || rect.Height <= 0) return true;
-        double area = rect.Width * rect.Height;
+    private static DateTime _geometryFreezeUntil = DateTime.MinValue;
 
-        foreach (var monitor in EnumerateMonitorRects(window))
+    /// <summary>当前是否允许把窗口几何同步到数据模型（冻结期内为 false）。</summary>
+    public static bool CanPersistGeometry => DateTime.UtcNow >= _geometryFreezeUntil;
+
+    /// <summary>系统会话/显示环境变化时调用，短暂冻结窗口几何持久化。</summary>
+    public static void NotifyDisplayEnvironmentChanging()
+        => _geometryFreezeUntil = DateTime.UtcNow.AddSeconds(5);
+
+    /// <summary>
+    /// 校正窗口到合适的大小和位置：尺寸超过最大单屏工作区（扣除边距）视为异常，
+    /// 直接重置为固定默认尺寸；位置完整夹进与窗口交叠最多的显示器工作区
+    /// （完全在屏幕外则退回主屏）。每次启动/显示窗口时调用。
+    /// </summary>
+    public static void EnsureSaneBounds(Window window)
+    {
+        var monitors = EnumerateMonitorRects();
+        if (monitors.Count == 0) return;
+        double scale = GetTransformToDevice(window);
+
+        // 尺寸上限：所有显示器中最大的工作区（物理像素换算回 DIP）；
+        // 任一维度达到或超限即重置为默认尺寸（含旧版贴屏收缩留下的贴屏值）
+        double maxWidth = monitors.Max(m => m.Work.Width) / scale - 2 * ScreenMargin;
+        double maxHeight = monitors.Max(m => m.Work.Height) / scale - 2 * ScreenMargin;
+        if (window.Width >= maxWidth || window.Height >= maxHeight)
         {
-            var overlap = Rect.Intersect(rect, monitor.Rect);
-            if (!overlap.IsEmpty && overlap.Width * overlap.Height / area >= VisibleRatioThreshold)
-                return true;
+            window.Width = Note.DefaultWindowWidth;
+            window.Height = Note.DefaultWindowHeight;
         }
-        return false;
-    }
 
-    /// <summary>把屏幕外的窗口移回主屏可见区域（保留窗口尺寸，四周留 10px 边距）。</summary>
-    public static void MoveToPrimaryScreen(Window window)
-    {
-        var target = EnumerateMonitorRects(window).FirstOrDefault(m => m.IsPrimary).Rect;
-        if (target.IsEmpty) return;
-
+        // 目标显示器：与窗口交叠面积最大者；完全无交叠时退回主屏
         var rect = GetWindowRect(window);
-        const double margin = 10;
+        var target = monitors
+            .OrderByDescending(m => OverlapArea(rect, m.Rect))
+            .ThenByDescending(m => m.IsPrimary)
+            .First();
 
-        window.Left = Math.Clamp(rect.Left,
-            target.Left + margin, Math.Max(target.Left + margin, target.Right - rect.Width - margin));
-        window.Top = Math.Clamp(rect.Top,
-            target.Top + margin, Math.Max(target.Top + margin, target.Bottom - rect.Height - margin));
+        double left = Math.Clamp(rect.Left,
+            target.Work.Left + ScreenMargin,
+            Math.Max(target.Work.Left + ScreenMargin, target.Work.Right - rect.Width - ScreenMargin));
+        double top = Math.Clamp(rect.Top,
+            target.Work.Top + ScreenMargin,
+            Math.Max(target.Work.Top + ScreenMargin, target.Work.Bottom - rect.Height - ScreenMargin));
+
+        // 显示器坐标是物理像素，写回窗口属性需换算回 DIP
+        window.Left = left / scale;
+        window.Top = top / scale;
     }
 
+    private static double OverlapArea(Rect a, Rect b)
+    {
+        var overlap = Rect.Intersect(a, b);
+        return overlap.IsEmpty ? 0 : overlap.Width * overlap.Height;
+    }
+
+    /// <summary>窗口矩形（物理像素）：WPF 窗口坐标是 DIP，按窗口 DPI 缩放换算。</summary>
     private static Rect GetWindowRect(Window window)
     {
         double scale = GetTransformToDevice(window);
@@ -55,7 +84,6 @@ public static class ScreenService
             window.Width * scale, window.Height * scale);
     }
 
-    /// <summary>WPF 窗口坐标是 DIP，显示器枚举坐标是（虚拟化后的）物理像素，按窗口的 DPI 缩放换算。</summary>
     private static double GetTransformToDevice(Window window)
     {
         var source = PresentationSource.FromVisual(window);
@@ -64,9 +92,9 @@ public static class ScreenService
             : 1.0;
     }
 
-    private static List<MonitorBounds> EnumerateMonitorRects(Window window)
+    /// <summary>枚举所有显示器的显示区域与工作区（均为物理像素，与 GetWindowRect 同坐标系）。</summary>
+    private static List<MonitorBounds> EnumerateMonitorRects()
     {
-        double scale = GetTransformToDevice(window);
         var result = new List<MonitorBounds>();
 
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero,
@@ -76,8 +104,8 @@ public static class ScreenService
                 if (GetMonitorInfo(hMonitor, ref info))
                 {
                     result.Add(new MonitorBounds(
-                        new Rect(rect.Left * scale, rect.Top * scale,
-                            (rect.Right - rect.Left) * scale, (rect.Bottom - rect.Top) * scale),
+                        ToRect(info.rcMonitor),
+                        ToRect(info.rcWork),
                         (info.dwFlags & MONITORINFOF_PRIMARY) != 0));
                 }
                 return true;
@@ -86,7 +114,10 @@ public static class ScreenService
         return result;
     }
 
-    private readonly record struct MonitorBounds(Rect Rect, bool IsPrimary);
+    private static Rect ToRect(RECT r)
+        => new(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+
+    private readonly record struct MonitorBounds(Rect Rect, Rect Work, bool IsPrimary);
 
     private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lpRect, IntPtr dwData);
 

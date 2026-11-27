@@ -59,6 +59,11 @@ public partial class App : Application
 
         SetupTrayIcon();
 
+        // 锁屏/远程桌面/分辨率变化时 DPI 突变会引发虚假的窗口几何事件，
+        // 冻结几何持久化避免异常尺寸落盘
+        Microsoft.Win32.SystemEvents.SessionSwitch += OnDisplayEnvironmentChanged;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayEnvironmentChanged;
+
         if (_mainVm.Notes.Count == 0)
         {
             _mainVm.CreateNote();
@@ -69,6 +74,9 @@ public partial class App : Application
             ShowNoteWindow(note);
         }
     }
+
+    private void OnDisplayEnvironmentChanged(object? sender, EventArgs e)
+        => ScreenService.NotifyDisplayEnvironmentChanging();
 
     private void ListenForWakeUp()
     {
@@ -192,9 +200,9 @@ public partial class App : Application
         _windows[note] = window;
         window.Show();
 
-        // 显示器配置变化（系统更新、分辨率/DPI 调整、拔插屏）可能使保存的坐标落到屏幕外
-        if (!ScreenService.IsOnAnyScreen(window))
-            ScreenService.MoveToPrimaryScreen(window);
+        // 每次启动都校正到合适的大小和位置：保存的坐标尺寸可能因显示器配置变化
+        // 或锁屏/远程桌面引发的 DPI 突变而落到屏幕外或膨胀到离谱大小
+        ScreenService.EnsureSaneBounds(window);
     }
 
     private void CreateAndShowNewNote(string colorTheme = "Yellow")
@@ -209,12 +217,12 @@ public partial class App : Application
 
     private void ShowAllWindows()
     {
-        // 屏幕外窗口（显示器配置变化所致）先拉回主屏，再统一显示/错开/激活，
-        // 否则窗口 IsVisible 为 true，下面只会 Activate 而不移动，用户看起来就是"没反应"
+        // 显示前先统一校正尺寸与位置（显示器配置变化或 DPI 突变可能使保存的
+        // 几何异常），否则窗口 IsVisible 为 true，下面只会 Activate 而不移动，
+        // 用户看起来就是"没反应"
         foreach (var window in _windows.Values)
         {
-            if (window.IsVisible && !ScreenService.IsOnAnyScreen(window))
-                ScreenService.MoveToPrimaryScreen(window);
+            ScreenService.EnsureSaneBounds(window);
         }
 
         var visibleWindows = _windows.Values
@@ -339,6 +347,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        Microsoft.Win32.SystemEvents.SessionSwitch -= OnDisplayEnvironmentChanged;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayEnvironmentChanged;
         _trayIcon?.Dispose();
         _mainVm?.SaveNow();
         _mutex?.Dispose();

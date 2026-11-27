@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Linq;
 using System.Windows.Media;
 using QuickNote.Models;
+using QuickNote.Services;
 using QuickNote.ViewModels;
 
 namespace QuickNote.Views;
@@ -261,13 +262,14 @@ public partial class NoteWindow : Window
         OuterBorder.Tag = textBrush;
     }
 
-    private void Window_LocationChanged(object? sender, EventArgs e)
-    {
-        _vm.SyncWindowPosition(Left, Top, Width, Height);
-    }
+    private void Window_LocationChanged(object? sender, EventArgs e) => SyncGeometryIfStable();
 
-    private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
+    private void Window_SizeChanged(object sender, SizeChangedEventArgs e) => SyncGeometryIfStable();
+
+    private void SyncGeometryIfStable()
     {
+        // 锁屏/远程桌面/分辨率切换引发的虚假几何变化不落盘，避免异常尺寸被持久化
+        if (!ScreenService.CanPersistGeometry) return;
         _vm.SyncWindowPosition(Left, Top, Width, Height);
     }
 
